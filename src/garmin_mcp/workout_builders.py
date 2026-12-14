@@ -196,11 +196,12 @@ def _cycling_target(
     """Resolve one cycling step target and a short description.
 
     Exactly one of: a power zone (1-7), an absolute watt range, a % FTP range,
-    a heart-rate zone or bpm range, or nothing (no target). Target ids follow
-    the verified mapping in workouts.KNOWN_TARGET_TYPE_IDS: absolute watts are
-    id 6 "power.between"; zones and % FTP are id 2 "power.zone". Sending
-    "power.between" under id 2 is silently rewritten by Garmin, so it is never
-    mixed here.
+    a heart-rate zone or bpm range, or nothing (no target). All power targets
+    use id 2 "power.zone": a zone via zoneNumber, watts via the bare bounds
+    (no zoneNumber, no unit), % FTP via the bounds plus a percent unit. Id 6
+    is pace.zone whatever key is sent, so watts sent there reach the watch as
+    a speed (240 W shows as 864 km/h): Taxuspt/garmin_mcp#245, confirmed
+    live against this account on 2026-12-14.
     """
     chosen = [
         name for name, given in (
@@ -226,7 +227,7 @@ def _cycling_target(
                  "zoneNumber": power_zone}, f"power Z{power_zone}")
     if power_min is not None or power_max is not None:
         _pair(power_min, power_max, "power_min and power_max")
-        return ({"targetType": {"workoutTargetTypeId": 6, "workoutTargetTypeKey": "power.between"},
+        return ({"targetType": {"workoutTargetTypeId": 2, "workoutTargetTypeKey": "power.zone"},
                  "targetValueOne": float(power_min), "targetValueTwo": float(power_max)},
                 f"{power_min}-{power_max}W")
     if ftp_pct_min is not None or ftp_pct_max is not None:

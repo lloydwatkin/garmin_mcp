@@ -617,11 +617,12 @@ def test_cycling_continuous_power_zone():
     assert w["description"] == "10m warmup + 45m ride power Z2 + 5m cooldown"
 
 
-def test_cycling_absolute_watts_use_power_between_id_6():
+def test_cycling_absolute_watts_use_power_zone_bounds_not_id_6():
     ride = _main_step(build_cycling_json("W", ride_seconds=600, power_min=200, power_max=240))
-    # id 2 + "power.between" is silently rewritten by Garmin; watts must be id 6.
-    assert ride["targetType"] == {"workoutTargetTypeId": 6, "workoutTargetTypeKey": "power.between"}
+    # Id 6 is stored as pace.zone and shows on the watch as km/h (#245).
+    assert ride["targetType"] == {"workoutTargetTypeId": 2, "workoutTargetTypeKey": "power.zone"}
     assert (ride["targetValueOne"], ride["targetValueTwo"]) == (200.0, 240.0)
+    assert "zoneNumber" not in ride and "targetValueUnit" not in ride
 
 
 def test_cycling_ftp_percent_range():

@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional
 
 PAUSE_GAP_S = 5.0          # a hole in the timestamps longer than this is a pause
 SMOOTH_WINDOW_S = 5.0
-STABLE_BAND = 0.05         # within 5% of the segment mean counts as settled
+STABLE_BAND = {"speed": 0.05, "power": 0.10}  # settled = this close to the segment mean
 
 
 def _rolling_mean(times: List[float], values: List[Optional[float]], window: float) -> List[Optional[float]]:
@@ -240,7 +240,7 @@ def analyze_intervals(
         settle = None
         for i in range(start, end):
             v = smooth[i]
-            if v is not None and abs(v - target) <= STABLE_BAND * target:
+            if v is not None and abs(v - target) <= STABLE_BAND[signal_name] * target:
                 settle = times[i] - times[start]
                 break
         transitions.append({
