@@ -7,6 +7,8 @@ to the existing upload_workout / schedule_workout endpoints.
 import json
 from typing import Any, Dict, List, Optional
 
+from garmin_mcp.exercise_catalog import humanize
+
 # The garmin_client will be set by the main file
 garmin_client = None
 
@@ -444,7 +446,12 @@ def build_strength_json(
     step_order = 1
 
     for index, ex in enumerate(exercises):
-        ex_name = ex.get("name", "Exercise")
+        identifier = ex.get("exercise_name")
+        if identifier is not None and (not isinstance(identifier, str) or not identifier.strip()):
+            raise ValueError("exercise_name must be a non-empty string")
+        ex_name = ex.get("name")
+        if ex_name is None:
+            ex_name = humanize(identifier.strip().upper()) if identifier else "Exercise"
         sets = int(ex.get("sets", 1))
         reps = int(ex.get("reps", 1))
         rest_seconds = int(ex.get("rest_seconds", 60))
@@ -454,16 +461,28 @@ def build_strength_json(
         except ValueError as e:
             raise ValueError(f"exercise {ex_name!r}: {e}") from e
 
+        weight_kg = ex.get("weight_kg")
+        if weight_kg is not None:
+            if isinstance(weight_kg, bool) or not isinstance(weight_kg, (int, float)) or weight_kg <= 0:
+                raise ValueError(
+                    f"exercise {ex_name!r}: weight_kg must be a positive number"
+                )
+            weight_kg = float(weight_kg)
+
+        description = f"{ex_name}: {sets} sets x {reps} reps"
+        if weight_kg is not None:
+            description += f" @ {weight_kg:g} kg"
+
         # Work step
         step = {
             "type": "ExecutableStepDTO",
             "stepOrder": step_order,
             "stepType": {"stepTypeId": 3, "stepTypeKey": "interval"},
-            "description": f"{ex_name}: {sets} sets x {reps} reps",
+            "description": description,
             "endCondition": {"conditionTypeId": 10, "conditionTypeKey": "reps"},
             "endConditionValue": float(reps),
             "targetType": {"workoutTargetTypeId": 1, "workoutTargetTypeKey": "no.target"},
-            "exerciseName": ex_name,
+            "exerciseName": identifier.strip().upper() if identifier else ex_name,
         }
 
         # Only set when the caller asked for it: Garmin rejects values outside its own
@@ -476,6 +495,12 @@ def build_strength_json(
                     f"category for exercise {ex_name!r} must be a non-empty string"
                 )
             step["category"] = category.strip().upper()
+
+        # Garmin stores the target load on the work step; the watch shows it as the
+        # weight for each set. Same unit object Garmin Connect's own editor sends.
+        if weight_kg is not None:
+            step["weightValue"] = weight_kg
+            step["weightUnit"] = {"unitId": 8, "unitKey": "kilogram", "factor": 1000.0}
 
         if sets > 1:
             # N sets = a repeat group iterated N times (work + rest per iteration).
@@ -792,6 +817,7 @@ def register_tools(app):
     async def create_strength_workout(
         name: str,
         exercises: List[Dict[str, Any]],
+        resolve_exercises: bool = False,
     ) -> str:
         """Create a strength workout and upload it to Garmin Connect.
 
@@ -804,16 +830,36 @@ def register_tools(app):
         Args:
             name: Workout name
                 Max 256 characters: Garmin SILENTLY TRUNCATES longer names.
-            exercises: List of dicts with keys: name, sets, reps, rest_seconds and an
-                optional category. Category is omitted from the payload when not
+            exercises: List of dicts with keys: name, sets, reps, rest_seconds and
+                optional category, exercise_name and weight_kg. weight_kg (a
+                positive number) sets the target load shown on the watch for
+                every set of that exercise; omit it for bodyweight exercises.
+                Category is omitted from the payload when not
                 given; Garmin accepts that. When given it must be one of Garmin's
                 exercise categories (e.g. SQUAT, DEADLIFT, PUSH_UP, CARRY, SLED) —
                 anything else, including "UNASSIGNED" and "OTHER", is rejected with
                 400 Invalid category. Full list:
                 https://connect.garmin.com/web-data/exercises/Exercises.json
+            resolve_exercises: Resolve the whole batch against Garmin's public
+                catalog before upload. Defaults to false for legacy behavior.
         """
         try:
-            workout_json = build_strength_json(name=name, exercises=exercises)
+            catalog_warning = None
+            upload_exercises = exercises
+            if resolve_exercises:
+                from garmin_mcp.exercise_catalog import resolve_strength_exercises
+
+                resolution = resolve_strength_exercises(exercises)
+                if resolution["status"] == "catalog_unavailable":
+                    catalog_warning = (
+                        "Garmin exercise catalog unavailable; uploaded using legacy "
+                        "exercise inputs without catalog validation."
+                    )
+                elif resolution["status"] != "ready":
+                    return json.dumps(resolution, indent=2, ensure_ascii=False)
+                else:
+                    upload_exercises = resolution["resolved_exercises"]
+            workout_json = build_strength_json(name=name, exercises=upload_exercises)
             result = garmin_client.upload_workout(workout_json)
 
             if isinstance(result, dict):
@@ -823,6 +869,8 @@ def register_tools(app):
                     "name": result.get("workoutName"),
                     "message": "Workout uploaded successfully",
                 }
+                if catalog_warning:
+                    curated["warning"] = catalog_warning
                 curated = {k: v for k, v in curated.items() if v is not None}
                 return json.dumps(curated, indent=2)
             return json.dumps(result, indent=2)

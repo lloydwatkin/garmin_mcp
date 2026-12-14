@@ -402,6 +402,23 @@ def test_strength_passes_through_supplied_category():
     assert "category" not in second
 
 
+def test_strength_prefers_identifier_and_preserves_description():
+    result = build_strength_json(
+        name="Resolved",
+        exercises=[{"name": "My carry", "exercise_name": "FARMERS_CARRY", "category": "CARRY"}],
+    )
+    step = _work_steps(result)[0]
+    assert step["exerciseName"] == "FARMERS_CARRY"
+    assert step["description"].startswith("My carry:")
+
+
+def test_strength_humanizes_identifier_only_input():
+    result = build_strength_json(
+        name="Resolved", exercises=[{"exercise_name": "REVERSE_CRUNCH", "category": "CRUNCH"}]
+    )
+    assert _work_steps(result)[0]["description"].startswith("Reverse Crunch:")
+
+
 def test_strength_rejects_empty_category():
     for bad in ("", "   ", 5):
         with pytest.raises(ValueError):
@@ -552,3 +569,29 @@ def test_build_strength_json_two_multi_set_exercises_have_distinct_orders():
 )
 def test_every_builder_and_template_numbers_steps_depth_first(workout):
     _assert_depth_first_numbering(workout)
+
+
+def test_strength_weight_kg_sets_load_on_work_step():
+    result = build_strength_json(
+        name="Loaded",
+        exercises=[
+            {"name": "Back Squat", "exercise_name": "BARBELL_BACK_SQUAT", "category": "SQUAT",
+             "sets": 3, "reps": 5, "rest_seconds": 120, "weight_kg": 80},
+            {"name": "Plank", "sets": 1, "reps": 1, "rest_seconds": 0},
+        ],
+    )
+    group, plank = result["workoutSegments"][0]["workoutSteps"]
+    work, rest = group["workoutSteps"]
+    assert work["weightValue"] == 80.0
+    assert work["weightUnit"] == {"unitId": 8, "unitKey": "kilogram", "factor": 1000.0}
+    assert work["description"] == "Back Squat: 3 sets x 5 reps @ 80 kg"
+    assert "weightValue" not in rest
+    assert "weightValue" not in plank and "weightUnit" not in plank
+
+
+@pytest.mark.parametrize("bad", [0, -5, "20", True])
+def test_strength_rejects_invalid_weight(bad):
+    with pytest.raises(ValueError, match="weight_kg"):
+        build_strength_json(
+            name="Bad", exercises=[{"name": "Row", "sets": 1, "reps": 5, "weight_kg": bad}]
+        )
