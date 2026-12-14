@@ -282,17 +282,17 @@ WORKOUT_STRUCTURE_REFERENCE = {
     },
     "targetType_values": {
         "1": {"workoutTargetTypeKey": "no.target", "description": "No specific target"},
-        "2": {"workoutTargetTypeKey": "power.zone", "description": "Cycling power zone 1-7 (use zoneNumber; based on FTP %), or a custom % FTP range (targetValueOne/targetValueTwo as percentages with targetValueUnit {\"unitKey\": \"percent\"}). Do NOT use for absolute watt targets."},
+        "2": {"workoutTargetTypeKey": "power.zone", "description": "Every cycling power target. Power zone 1-7: zoneNumber. Custom % FTP range: targetValueOne/targetValueTwo as percentages with targetValueUnit {\"unitKey\": \"percent\"}. Absolute watt range: targetValueOne/targetValueTwo in watts with no zoneNumber and no targetValueUnit."},
         "4": {"workoutTargetTypeKey": "heart.rate.zone", "description": "Heart rate zone (use zoneNumber 1-5 for named zones, or targetValueOne/targetValueTwo for custom bpm range)"},
-        "6 (running/swim)": {
+        "6": {
             "workoutTargetTypeKey": "pace.zone",
             "description": (
-                "Pace zone for running or swimming (use zoneNumber, or "
+                "Pace/speed zone in any sport (use zoneNumber, or "
                 "step-level targetValueOne/targetValueTwo in m/s for a "
-                "custom range)"
+                "custom range). In a cycling workout this is a speed "
+                "target, never watts."
             ),
-        },
-        "6 (cycling)": {"workoutTargetTypeKey": "power.between", "description": "Cycling absolute watt range (use targetValueOne=low_watts, targetValueTwo=high_watts). Use this instead of power.zone when targeting specific watts, NOT zone numbers."}
+        }
     },
     "sportType_values": {
         "1": {"sportTypeKey": "running"},

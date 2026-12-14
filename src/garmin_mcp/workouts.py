@@ -92,10 +92,21 @@ KNOWN_TARGET_TYPE_IDS = {
     1: frozenset(["no.target"]),
     2: frozenset(["power.zone"]),
     4: frozenset(["heart.rate.zone"]),
-    # ID 6 is sport-context-dependent:
-    #   - running / swimming: "pace.zone"
-    #   - cycling: "power.between" (absolute watt range, uses targetValueOne/targetValueTwo)
-    6: frozenset(["pace.zone", "power.between"]),
+    # ID 6 is pace/speed in every sport. Garmin stores it as "pace.zone" even
+    # when "power.between" is sent, and watches then show watt bounds as a
+    # speed (240 W -> 864 km/h): Taxuspt/garmin_mcp#245, confirmed live on
+    # 2026-12-14. Absolute watts are ID 2 "power.zone" with bare bounds.
+    6: frozenset(["pace.zone"]),
+}
+
+# Keys that look valid but Garmin silently turns into something else.
+MISLEADING_TARGET_TYPE_KEYS = {
+    "power.between": (
+        "Garmin stores 'power.between' as a pace/speed target, so the watch shows "
+        "the watt bounds as km/h. For an absolute watt range use "
+        "{\"workoutTargetTypeId\": 2, \"workoutTargetTypeKey\": \"power.zone\"} with "
+        "targetValueOne/targetValueTwo in watts and no zoneNumber or targetValueUnit."
+    ),
 }
 
 # Reverse map: workoutTargetTypeKey -> workoutTargetTypeId (each key maps to exactly one ID).
@@ -385,6 +396,11 @@ def _validate_target_type_block(step: dict, path: str, target_field: str) -> Non
             except (TypeError, ValueError):
                 raise ValueError(f"{path}.{target_field}.workoutTargetTypeId must be numeric")
             target_type['workoutTargetTypeId'] = target_id
+
+        if target_key in MISLEADING_TARGET_TYPE_KEYS:
+            raise ValueError(
+                f"{path}.{target_field}: {MISLEADING_TARGET_TYPE_KEYS[target_key]}"
+            )
 
         valid_keys = KNOWN_TARGET_TYPE_IDS.get(target_id)
         if valid_keys is not None and target_key is not None and target_key not in valid_keys:
@@ -1062,9 +1078,9 @@ def register_tools(app):
         Garmin treats workoutTargetTypeId as authoritative, so mismatches are rejected
         before upload.  Known mappings:
         - workoutTargetTypeId 1  -> "no.target"
-        - workoutTargetTypeId 2  -> "power.zone"  (cycling power zone 1-7, use zoneNumber)
+        - workoutTargetTypeId 2  -> "power.zone"  (every cycling power target: zone, % FTP or watts)
         - workoutTargetTypeId 4  -> "heart.rate.zone"
-        - workoutTargetTypeId 6  -> "pace.zone" (running/swim) OR "power.between" (cycling)
+        - workoutTargetTypeId 6  -> "pace.zone" (pace/speed, any sport)
 
         IMPORTANT: For cycling power targets use the correct target type:
         - Power zone (zone 1-7 based on FTP %): use workoutTargetTypeId 2, key "power.zone",
@@ -1073,10 +1089,12 @@ def register_tools(app):
           "targetValueOne"/"targetValueTwo" as percentages and
           "targetValueUnit": {"unitKey": "percent"}. Garmin Connect shows it as
           "Custom Power 76-81% FTP" with the matching watts.
-        - Absolute watt range (e.g. 200-250 W): use workoutTargetTypeId 6, key "power.between",
-          and "targetValueOne" (low watts) / "targetValueTwo" (high watts).
-        Using workoutTargetTypeId 2 with key "power.between" is a silent Garmin bug: the
-        workout uploads but Garmin stores it as "power.zone" and the intent is lost.
+        - Absolute watt range (e.g. 200-250 W): use workoutTargetTypeId 2, key "power.zone",
+          "targetValueOne" (low watts) / "targetValueTwo" (high watts), and NO zoneNumber
+          or targetValueUnit. The watch shows it as "200-250W".
+        Never use "power.between" or workoutTargetTypeId 6 for watts: Garmin stores ID 6
+        as "pace.zone" and the watch shows the watt bounds as a speed (240 W -> 864 km/h).
+        "power.between" is rejected before upload.
 
         Use {"workoutTargetTypeId": 4, "workoutTargetTypeKey": "heart.rate.zone"} with
         targetValueOne/targetValueTwo for custom heart-rate ranges.
@@ -1194,8 +1212,9 @@ def register_tools(app):
         "workoutTargetTypeKey": "heart.rate.zone"} with targetValueOne/targetValueTwo.
         Target values belong on the workout step, alongside targetType, not inside it.
         For cycling power zone targets (zone-based), use workoutTargetTypeId 2, key "power.zone".
-        For cycling absolute watt range targets, use workoutTargetTypeId 6, key "power.between",
-        with targetValueOne (low watts) and targetValueTwo (high watts).
+        For cycling absolute watt range targets, also use workoutTargetTypeId 2, key "power.zone",
+        with targetValueOne (low watts) and targetValueTwo (high watts) and no zoneNumber
+        or unit. Never ID 6 / "power.between": Garmin turns it into a speed target.
         Pace targets use targetValueOne/targetValueTwo in meters per second, not
         min/km: 5:00/km = 1000 m / 300 s = 3.333 m/s.
         Target type IDs and keys must match Garmin's canonical mapping.
