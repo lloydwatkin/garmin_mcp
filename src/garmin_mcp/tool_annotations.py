@@ -20,6 +20,7 @@ ADDITIVE_TOOLS = frozenset(
         "add_weigh_in",
         "add_weigh_in_with_timestamps",
         "create_custom_food",
+        "create_cycling_workout",
         "create_manual_activity",
         "create_run_interval_workout",
         "create_run_workout",
@@ -31,6 +32,7 @@ ADDITIVE_TOOLS = frozenset(
         "log_food",
         "push_workout_to_device",
         "request_reload",
+        "schedule_brick_workouts",
         "schedule_week",
         "schedule_workout",
         "schedule_workouts",
@@ -60,6 +62,7 @@ DESTRUCTIVE_TOOLS = frozenset(
         "download_course_gpx",
         "download_workout",
         "remove_gear_from_activity",
+        "replace_scheduled_workout",
         "reschedule_workout",
         "set_activity_description",
         "set_activity_event_type",
@@ -97,6 +100,7 @@ LOCAL_ONLY_TOOLS = frozenset({"set_fit_download_dir"})
 READ_ONLY_TOOLS = frozenset(
     {
         "validate_workout_structure",
+        "analyze_activity_intervals",
         "count_activities",
         "get_acclimation",
         "get_activities",

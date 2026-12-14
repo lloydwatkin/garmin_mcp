@@ -595,3 +595,74 @@ def test_strength_rejects_invalid_weight(bad):
         build_strength_json(
             name="Bad", exercises=[{"name": "Row", "sets": 1, "reps": 5, "weight_kg": bad}]
         )
+
+
+# --- cycling ------------------------------------------------------------------
+
+from garmin_mcp.workout_builders import build_cycling_json  # noqa: E402
+
+
+def _main_step(workout, index=0):
+    return workout["workoutSegments"][0]["workoutSteps"][index]
+
+
+def test_cycling_continuous_power_zone():
+    w = build_cycling_json("Z2 ride", ride_seconds=2700, warmup_min=10, cooldown_min=5, power_zone=2)
+    assert w["sportType"] == {"sportTypeId": 2, "sportTypeKey": "cycling"}
+    warm, ride, cool = w["workoutSegments"][0]["workoutSteps"]
+    assert [s["stepOrder"] for s in (warm, ride, cool)] == [1, 2, 3]
+    assert ride["targetType"] == {"workoutTargetTypeId": 2, "workoutTargetTypeKey": "power.zone"}
+    assert ride["zoneNumber"] == 2
+    assert ride["endConditionValue"] == 2700.0
+    assert w["description"] == "10m warmup + 45m ride power Z2 + 5m cooldown"
+
+
+def test_cycling_absolute_watts_use_power_between_id_6():
+    ride = _main_step(build_cycling_json("W", ride_seconds=600, power_min=200, power_max=240))
+    # id 2 + "power.between" is silently rewritten by Garmin; watts must be id 6.
+    assert ride["targetType"] == {"workoutTargetTypeId": 6, "workoutTargetTypeKey": "power.between"}
+    assert (ride["targetValueOne"], ride["targetValueTwo"]) == (200.0, 240.0)
+
+
+def test_cycling_ftp_percent_range():
+    ride = _main_step(build_cycling_json("SS", ride_seconds=1200, ftp_pct_min=88, ftp_pct_max=94))
+    assert ride["targetType"]["workoutTargetTypeId"] == 2
+    assert ride["targetValueUnit"] == {"unitKey": "percent"}
+    assert (ride["targetValueOne"], ride["targetValueTwo"]) == (88.0, 94.0)
+
+
+def test_cycling_hr_zone_and_no_target():
+    ride = _main_step(build_cycling_json("HR", ride_seconds=600, hr_zone="Z2"))
+    assert ride["targetType"]["workoutTargetTypeKey"] == "heart.rate.zone"
+    assert ride["zoneNumber"] == 2
+    ride = _main_step(build_cycling_json("Free", ride_seconds=600))
+    assert ride["targetType"]["workoutTargetTypeKey"] == "no.target"
+
+
+def test_cycling_intervals_repeat_group():
+    w = build_cycling_json("VO2", ride_seconds=240, repeats=5, recovery_seconds=180,
+                           warmup_min=15, cooldown_min=10, ftp_pct_min=105, ftp_pct_max=120)
+    warm, group, cool = w["workoutSegments"][0]["workoutSteps"]
+    assert group["type"] == "RepeatGroupDTO"
+    assert group["numberOfIterations"] == 5
+    assert group["endCondition"]["conditionTypeKey"] == "iterations"
+    work, rec = group["workoutSteps"]
+    assert work["targetValueUnit"] == {"unitKey": "percent"}
+    assert rec["stepType"]["stepTypeKey"] == "recovery"
+    assert rec["endConditionValue"] == 180.0
+    assert [warm["stepOrder"], group["stepOrder"], work["stepOrder"], rec["stepOrder"], cool["stepOrder"]] == [1, 2, 3, 4, 5]
+    assert "5x 4m 105-120% FTP / 3m easy" in w["description"]
+
+
+@pytest.mark.parametrize("kwargs, match", [
+    ({"power_zone": 2, "hr_zone": "Z2"}, "only one target"),
+    ({"power_min": 200}, "both be provided"),
+    ({"power_min": 250, "power_max": 200}, "min < max"),
+    ({"power_zone": 8}, "1-7"),
+    ({"repeats": 3}, "recovery_seconds"),
+    ({"ride_seconds": 0}, "ride_seconds"),
+])
+def test_cycling_rejects_bad_input(kwargs, match):
+    args = {"name": "x", "ride_seconds": 600, **kwargs}
+    with pytest.raises(ValueError, match=match):
+        build_cycling_json(**args)

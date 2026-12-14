@@ -88,12 +88,20 @@
       "description": "Add a new weight measurement with specific timestamps"
     },
     {
+      "name": "analyze_activity_intervals",
+      "description": "Find the work and recovery intervals in a session from its FIT samples."
+    },
+    {
       "name": "count_activities",
       "description": "Get total count of activities in the user's Garmin account"
     },
     {
       "name": "create_custom_food",
       "description": "Create a custom food in the user's Garmin nutrition library"
+    },
+    {
+      "name": "create_cycling_workout",
+      "description": "Create a cycling workout (continuous or intervals) and upload it to Garmin Connect."
     },
     {
       "name": "create_manual_activity",
@@ -612,6 +620,10 @@
       "description": "Remove gear association from an activity"
     },
     {
+      "name": "replace_scheduled_workout",
+      "description": "Swap a calendar entry for a different workout"
+    },
+    {
       "name": "request_reload",
       "description": "Request reload of epoch data"
     },
@@ -622,6 +634,10 @@
     {
       "name": "resolve_strength_exercises",
       "description": "Resolve a batch of strength exercise inputs to exact Garmin category and exercise_name identifiers without creating a workout."
+    },
+    {
+      "name": "schedule_brick_workouts",
+      "description": "Schedule a bike-then-run brick on one day"
     },
     {
       "name": "schedule_week",

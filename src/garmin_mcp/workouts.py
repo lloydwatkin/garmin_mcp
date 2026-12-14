@@ -1807,4 +1807,148 @@ def register_tools(app):
             "results": results
         }, indent=2)
 
+    @app.tool()
+    async def replace_scheduled_workout(
+        scheduled_workout_id: int,
+        replacement_workout_id: int,
+        calendar_date: Optional[str] = None,
+    ) -> str:
+        """Swap a calendar entry for a different workout
+
+        Schedules replacement_workout_id, then removes the old calendar entry.
+        The replacement is scheduled first, so a failure never leaves the day
+        empty. Neither workout template is deleted.
+
+        IMPORTANT: scheduled_workout_id is the calendar-entry id from
+        get_scheduled_workouts, not a workout id. replacement_workout_id is a
+        workout id from get_workouts or a create_* tool.
+
+        Args:
+            scheduled_workout_id: Calendar-entry id to replace
+            replacement_workout_id: Workout id to schedule instead
+            calendar_date: Date for the replacement in YYYY-MM-DD format;
+                defaults to the replaced entry's date
+        """
+        base = {
+            "scheduled_workout_id": scheduled_workout_id,
+            "replacement_workout_id": replacement_workout_id,
+        }
+        try:
+            current = garmin_client.get_scheduled_workout_by_id(scheduled_workout_id)
+            if not current:
+                return json.dumps({**base, "status": "failed",
+                                   "message": f"Scheduled workout {scheduled_workout_id} not found"},
+                                  indent=2)
+            date = calendar_date or current.get("calendarDate")
+            _validate_date(date, "calendar_date")
+            old_workout = (current.get("workout") or {}).get("workoutId")
+
+            scheduled = _post_schedule(replacement_workout_id, date)
+            if not scheduled["ok"]:
+                return json.dumps({**base, "status": "failed", "scheduled_date": date,
+                                   "message": ("Could not schedule the replacement; the original "
+                                               f"entry was left in place. {scheduled['message']}")},
+                                  indent=2)
+            try:
+                garmin_client.unschedule_workout(scheduled_workout_id)
+            except Exception as e:
+                return json.dumps({**base, "status": "partial", "scheduled_date": date,
+                                   "new_scheduled_workout_id": scheduled.get("scheduled_workout_id"),
+                                   "message": ("Replacement scheduled, but removing the original "
+                                               f"entry failed: {e}. Both are on the calendar now.")},
+                                  indent=2)
+            result = {**base, "status": "success", "scheduled_date": date,
+                      "previous_date": current.get("calendarDate"),
+                      "replaced_workout_id": old_workout,
+                      "message": (f"Replaced calendar entry {scheduled_workout_id} with "
+                                  f"workout {replacement_workout_id} on {date}")}
+            if scheduled.get("scheduled_workout_id") is not None:
+                result["new_scheduled_workout_id"] = scheduled["scheduled_workout_id"]
+            return json.dumps(result, indent=2)
+        except Exception as e:
+            return json.dumps({**base, "status": "failed",
+                               "message": f"Failed to replace scheduled workout: {e}"}, indent=2)
+
+    @app.tool()
+    async def schedule_brick_workouts(
+        calendar_date: str,
+        bike_workout_id: int,
+        run_workout_id: int,
+    ) -> str:
+        """Schedule a bike-then-run brick on one day
+
+        Garmin has no multisport workout type, so a brick is two calendar
+        entries on the same date: the cycling workout, then the running
+        workout. Checks that the bike workout is a cycling workout and the run
+        workout is a running workout before scheduling. If the run can't be
+        scheduled, the bike entry is removed again so you don't get half a brick.
+
+        Create the two workouts first (e.g. create_cycling_workout and
+        create_run_workout), then pass their workout ids here.
+
+        Args:
+            calendar_date: Brick date in YYYY-MM-DD format
+            bike_workout_id: Cycling workout id, scheduled first
+            run_workout_id: Running workout id, scheduled second
+        """
+        base = {"calendar_date": calendar_date, "bike_workout_id": bike_workout_id,
+                "run_workout_id": run_workout_id}
+        try:
+            _validate_date(calendar_date, "calendar_date")
+            for label, wid, expected in (("bike", bike_workout_id, "cycling"),
+                                         ("run", run_workout_id, "running")):
+                workout = garmin_client.get_workout_by_id(wid) or {}
+                sport = (workout.get("sportType") or {}).get("sportTypeKey")
+                if sport != expected:
+                    return json.dumps({**base, "status": "failed",
+                                       "message": (f"{label}_workout_id {wid} is a {sport or 'unknown'} "
+                                                   f"workout, expected {expected}. Nothing scheduled.")},
+                                      indent=2)
+
+            bike = _post_schedule(bike_workout_id, calendar_date)
+            if not bike["ok"]:
+                return json.dumps({**base, "status": "failed",
+                                   "message": f"Bike not scheduled: {bike['message']}"}, indent=2)
+            run = _post_schedule(run_workout_id, calendar_date)
+            if not run["ok"]:
+                rolled_back = False
+                if bike.get("scheduled_workout_id") is not None:
+                    try:
+                        garmin_client.unschedule_workout(int(bike["scheduled_workout_id"]))
+                        rolled_back = True
+                    except Exception:
+                        pass
+                return json.dumps({**base, "status": "failed" if rolled_back else "partial",
+                                   "message": (f"Run not scheduled: {run['message']}. "
+                                               + ("Bike entry removed again." if rolled_back else
+                                                  "The bike entry is still on the calendar."))},
+                                  indent=2)
+            return json.dumps({**base, "status": "success",
+                               "bike_scheduled_workout_id": bike.get("scheduled_workout_id"),
+                               "run_scheduled_workout_id": run.get("scheduled_workout_id"),
+                               "message": f"Brick scheduled for {calendar_date}: bike, then run"},
+                              indent=2)
+        except Exception as e:
+            return json.dumps({**base, "status": "failed",
+                               "message": f"Failed to schedule brick: {e}"}, indent=2)
+
     return app
+
+
+def _post_schedule(workout_id: int, calendar_date: str) -> dict:
+    """POST one calendar entry, the same call schedule_workout makes.
+
+    Returns {"ok", "message", "scheduled_workout_id"?}. Not idempotent on
+    purpose: a brick or a replacement may legitimately put a workout on a day
+    that already has it.
+    """
+    response = garmin_client.client.post(
+        "connectapi", f"workout-service/schedule/{workout_id}", json={"date": calendar_date}
+    )
+    if 200 <= response.status_code < 300:
+        out = {"ok": True, "message": f"Scheduled workout {workout_id} for {calendar_date}"}
+        scheduled_id = _schedule_response_id(response)
+        if scheduled_id is not None:
+            out["scheduled_workout_id"] = scheduled_id
+        return out
+    return {"ok": False, "message": f"HTTP {response.status_code} scheduling workout {workout_id}"}

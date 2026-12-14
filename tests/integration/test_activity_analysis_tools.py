@@ -3309,3 +3309,61 @@ async def test_get_activity_fit_data_same_day_weigh_ins_use_latest_not_heaviest(
         ],
     )
     assert data["rider_weight_kg"] == 70.0
+
+
+# --- analyze_activity_intervals -------------------------------------------------
+
+def _record(ts, **values):
+    msg = Mock()
+    msg.name = "record"
+    msg.fields = [Mock(value=v) for v in [ts, *values.values()]]
+    for field, name in zip(msg.fields, ["timestamp", *values.keys()]):
+        field.name = name
+    return msg
+
+
+def _interval_run_records():
+    start = datetime.datetime(2026, 12, 1, 9, 0, 0)
+    records, dist, t = [], 0.0, 0
+    for seconds, speed, hr in [(300, 2.8, 130)] + [(120, 4.8, 168), (90, 2.2, 145)] * 4 + [(300, 2.8, 135)]:
+        for _ in range(seconds):
+            dist += speed
+            records.append(_record(start + datetime.timedelta(seconds=t), enhanced_speed=speed,
+                                   distance=dist, heart_rate=hr, cadence=88))
+            t += 1
+    return records
+
+
+@pytest.mark.asyncio
+async def test_analyze_activity_intervals_finds_reps(app_with_activity_analysis, mock_garmin_client):
+    mock_garmin_client.download_activity.return_value = b"\x0e\x10fake"
+    with patch("garmin_mcp.activity_analysis.fitparse") as mock_fp:
+        mock_fp.FitFile.return_value = _mock_fitfile(_interval_run_records())
+        result = await app_with_activity_analysis.call_tool(
+            "analyze_activity_intervals", {"activity_id": ACTIVITY_ID}
+        )
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "success"
+    assert data["activity_id"] == ACTIVITY_ID
+    assert data["coach_summary"]["work_reps"] == 4
+    work = [s for s in data["detected_segments"] if s["type"] == "work"]
+    assert all(s["avg_hr_bpm"] == 168 for s in work)
+    assert all(115 <= s["duration_s"] <= 125 for s in work)
+
+
+@pytest.mark.asyncio
+async def test_analyze_activity_intervals_rejects_unknown_sport(app_with_activity_analysis, mock_garmin_client):
+    result = await app_with_activity_analysis.call_tool(
+        "analyze_activity_intervals", {"activity_id": ACTIVITY_ID, "sport": "swimming"}
+    )
+    assert "running" in json.loads(result[0][0].text)["message"]
+    mock_garmin_client.download_activity.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_analyze_activity_intervals_download_error(app_with_activity_analysis, mock_garmin_client):
+    mock_garmin_client.download_activity.side_effect = Exception("API Error")
+    result = await app_with_activity_analysis.call_tool(
+        "analyze_activity_intervals", {"activity_id": ACTIVITY_ID}
+    )
+    assert "Error" in result[0][0].text

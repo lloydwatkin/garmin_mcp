@@ -180,6 +180,146 @@ def build_run_json(
     }
 
 
+CYCLING_SPORT = {"sportTypeId": 2, "sportTypeKey": "cycling"}
+
+
+def _cycling_target(
+    power_zone: Optional[int],
+    power_min: Optional[int],
+    power_max: Optional[int],
+    ftp_pct_min: Optional[int],
+    ftp_pct_max: Optional[int],
+    hr_zone: Optional[str],
+    hr_min: Optional[int],
+    hr_max: Optional[int],
+) -> tuple:
+    """Resolve one cycling step target and a short description.
+
+    Exactly one of: a power zone (1-7), an absolute watt range, a % FTP range,
+    a heart-rate zone or bpm range, or nothing (no target). Target ids follow
+    the verified mapping in workouts.KNOWN_TARGET_TYPE_IDS: absolute watts are
+    id 6 "power.between"; zones and % FTP are id 2 "power.zone". Sending
+    "power.between" under id 2 is silently rewritten by Garmin, so it is never
+    mixed here.
+    """
+    chosen = [
+        name for name, given in (
+            ("power_zone", power_zone is not None),
+            ("power_min/power_max", power_min is not None or power_max is not None),
+            ("ftp_pct_min/ftp_pct_max", ftp_pct_min is not None or ftp_pct_max is not None),
+            ("hr_zone/hr_min/hr_max", hr_zone is not None or hr_min is not None or hr_max is not None),
+        ) if given
+    ]
+    if len(chosen) > 1:
+        raise ValueError(f"Give only one target, not {' and '.join(chosen)}.")
+
+    def _pair(low, high, label):
+        if low is None or high is None:
+            raise ValueError(f"{label} must both be provided together.")
+        if not 0 < low < high:
+            raise ValueError(f"{label}: need 0 < min < max (got {low}-{high}).")
+
+    if power_zone is not None:
+        if not 1 <= power_zone <= 7:
+            raise ValueError("power_zone must be 1-7.")
+        return ({"targetType": {"workoutTargetTypeId": 2, "workoutTargetTypeKey": "power.zone"},
+                 "zoneNumber": power_zone}, f"power Z{power_zone}")
+    if power_min is not None or power_max is not None:
+        _pair(power_min, power_max, "power_min and power_max")
+        return ({"targetType": {"workoutTargetTypeId": 6, "workoutTargetTypeKey": "power.between"},
+                 "targetValueOne": float(power_min), "targetValueTwo": float(power_max)},
+                f"{power_min}-{power_max}W")
+    if ftp_pct_min is not None or ftp_pct_max is not None:
+        _pair(ftp_pct_min, ftp_pct_max, "ftp_pct_min and ftp_pct_max")
+        return ({"targetType": {"workoutTargetTypeId": 2, "workoutTargetTypeKey": "power.zone"},
+                 "targetValueOne": float(ftp_pct_min), "targetValueTwo": float(ftp_pct_max),
+                 "targetValueUnit": {"unitKey": "percent"}},
+                f"{ftp_pct_min}-{ftp_pct_max}% FTP")
+    if hr_zone is not None or hr_min is not None or hr_max is not None:
+        fields, desc = _hr_target(hr_zone or "Z2", hr_min, hr_max)
+        return ({"targetType": {"workoutTargetTypeId": 4, "workoutTargetTypeKey": "heart.rate.zone"},
+                 **fields}, f"HR {desc}")
+    return ({"targetType": {"workoutTargetTypeId": 1, "workoutTargetTypeKey": "no.target"}}, "")
+
+
+def _seconds_label(seconds: int) -> str:
+    return f"{seconds // 60}m" if seconds % 60 == 0 else f"{seconds}s"
+
+
+def build_cycling_json(
+    name: str,
+    ride_seconds: int,
+    warmup_min: int = 0,
+    cooldown_min: int = 0,
+    repeats: int = 1,
+    recovery_seconds: int = 0,
+    power_zone: Optional[int] = None,
+    power_min: Optional[int] = None,
+    power_max: Optional[int] = None,
+    ftp_pct_min: Optional[int] = None,
+    ftp_pct_max: Optional[int] = None,
+    hr_zone: Optional[str] = None,
+    hr_min: Optional[int] = None,
+    hr_max: Optional[int] = None,
+) -> dict:
+    """Build the Garmin Connect JSON for a cycling workout.
+
+    repeats == 1 gives one continuous block of ride_seconds. repeats > 1 gives
+    that many work intervals of ride_seconds, each followed by an easy
+    recovery_seconds spin (no target), as a repeat group.
+    """
+    _require_minimum(1, ride_seconds=ride_seconds, repeats=repeats)
+    _require_minimum(0, warmup_min=warmup_min, cooldown_min=cooldown_min,
+                     recovery_seconds=recovery_seconds)
+    if repeats > 1 and recovery_seconds < 1:
+        raise ValueError("recovery_seconds must be >= 1 when repeats > 1")
+    target, target_desc = _cycling_target(
+        power_zone, power_min, power_max, ftp_pct_min, ftp_pct_max, hr_zone, hr_min, hr_max
+    )
+    suffix = f" {target_desc}" if target_desc else ""
+    work = {
+        "type": "ExecutableStepDTO",
+        "stepType": {"stepTypeId": 3, "stepTypeKey": "interval"},
+        "description": f"Ride {_seconds_label(ride_seconds)}{suffix}",
+        "endCondition": {"conditionTypeId": 2, "conditionTypeKey": "time"},
+        "endConditionValue": float(ride_seconds),
+        **target,
+    }
+    if repeats == 1:
+        main_steps = [work]
+        main_desc = f"{_seconds_label(ride_seconds)} ride{suffix}"
+    else:
+        recovery = {
+            "type": "ExecutableStepDTO",
+            "stepType": {"stepTypeId": 4, "stepTypeKey": "recovery"},
+            "description": f"Easy spin {_seconds_label(recovery_seconds)}",
+            "endCondition": {"conditionTypeId": 2, "conditionTypeKey": "time"},
+            "endConditionValue": float(recovery_seconds),
+            "targetType": {"workoutTargetTypeId": 1, "workoutTargetTypeKey": "no.target"},
+        }
+        main_steps = [{
+            "type": "RepeatGroupDTO",
+            "stepType": {"stepTypeId": 6, "stepTypeKey": "repeat"},
+            "numberOfIterations": repeats,
+            "smartRepeat": False,
+            "endCondition": {"conditionTypeId": 7, "conditionTypeKey": "iterations"},
+            "endConditionValue": float(repeats),
+            "workoutSteps": [work, recovery],
+        }]
+        main_desc = (f"{repeats}x {_seconds_label(ride_seconds)}{suffix} "
+                     f"/ {_seconds_label(recovery_seconds)} easy")
+    return {
+        "workoutName": name,
+        "description": _framed_description(warmup_min, main_desc, cooldown_min),
+        "sportType": CYCLING_SPORT,
+        "workoutSegments": [{
+            "segmentOrder": 1,
+            "sportType": CYCLING_SPORT,
+            "workoutSteps": _framed_steps(warmup_min, main_steps, cooldown_min),
+        }],
+    }
+
+
 def build_run_interval_json(
     name: str,
     repeats: int,
@@ -593,6 +733,75 @@ def register_tools(app):
                                "name": result.get("workoutName")})
         except Exception as e:
             return f"Error creating swim workout: {e}"
+
+    @app.tool()
+    async def create_cycling_workout(
+        name: str,
+        ride_seconds: int,
+        warmup_min: int = 0,
+        cooldown_min: int = 0,
+        repeats: int = 1,
+        recovery_seconds: int = 0,
+        power_zone: Optional[int] = None,
+        power_min: Optional[int] = None,
+        power_max: Optional[int] = None,
+        ftp_pct_min: Optional[int] = None,
+        ftp_pct_max: Optional[int] = None,
+        hr_zone: Optional[str] = None,
+        hr_min: Optional[int] = None,
+        hr_max: Optional[int] = None,
+    ) -> str:
+        """Create a cycling workout (continuous or intervals) and upload it to Garmin Connect.
+
+        With repeats=1 (default) it is one continuous block of ride_seconds.
+        With repeats > 1 it is that many work intervals of ride_seconds, each
+        followed by recovery_seconds of easy spinning, e.g. 5 x 4 min at
+        105-120% FTP with 3 min easy.
+
+        Give at most one target for the work block (none = no target):
+        - power_zone: Garmin power zone 1-7 (from your FTP)
+        - power_min + power_max: absolute watt range, e.g. 200-240
+        - ftp_pct_min + ftp_pct_max: % FTP range, e.g. 88-94 for sweet spot
+        - hr_zone (Z1-Z5) or hr_min + hr_max: heart-rate target
+        Warmup, cooldown and recoveries have no target.
+
+        Args:
+            name: Workout name. Max 256 characters: Garmin silently truncates longer names.
+            ride_seconds: Duration of the continuous ride, or of each work interval, in seconds
+            warmup_min: Warmup duration in minutes (0 = none)
+            cooldown_min: Cooldown duration in minutes (0 = none)
+            repeats: Number of work intervals (default 1 = continuous)
+            recovery_seconds: Easy spin after each interval; required when repeats > 1
+            power_zone: Power zone 1-7
+            power_min: Absolute watt target minimum (with power_max)
+            power_max: Absolute watt target maximum (with power_min)
+            ftp_pct_min: % FTP target minimum (with ftp_pct_max)
+            ftp_pct_max: % FTP target maximum (with ftp_pct_min)
+            hr_zone: Heart-rate zone Z1-Z5
+            hr_min: Custom heart-rate minimum bpm (with hr_max)
+            hr_max: Custom heart-rate maximum bpm (with hr_min)
+        """
+        try:
+            workout_json = build_cycling_json(
+                name=name, ride_seconds=ride_seconds, warmup_min=warmup_min,
+                cooldown_min=cooldown_min, repeats=repeats, recovery_seconds=recovery_seconds,
+                power_zone=power_zone, power_min=power_min, power_max=power_max,
+                ftp_pct_min=ftp_pct_min, ftp_pct_max=ftp_pct_max,
+                hr_zone=hr_zone, hr_min=hr_min, hr_max=hr_max,
+            )
+            result = garmin_client.upload_workout(workout_json)
+            if isinstance(result, dict):
+                curated = {
+                    "status": "success",
+                    "workout_id": result.get("workoutId"),
+                    "name": result.get("workoutName"),
+                    "description": workout_json["description"],
+                    "message": "Workout uploaded successfully",
+                }
+                return json.dumps({k: v for k, v in curated.items() if v is not None}, indent=2)
+            return json.dumps(result, indent=2)
+        except Exception as e:
+            return f"Error creating cycling workout: {str(e)}"
 
     @app.tool()
     async def create_walk_run_workout(

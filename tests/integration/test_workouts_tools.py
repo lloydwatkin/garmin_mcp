@@ -3525,3 +3525,133 @@ async def test_get_scheduled_workouts_handles_null_graphql_data(app_with_workout
     text = result[0][0].text
     assert "NoneType" not in text
     assert "No workouts scheduled" in text
+
+
+# --- replace_scheduled_workout / schedule_brick_workouts ----------------------
+
+def _scheduled_response(entry_id):
+    return Mock(status_code=200, json=Mock(return_value={"workoutScheduleId": entry_id}))
+
+
+@pytest.mark.asyncio
+async def test_replace_scheduled_workout_schedules_then_unschedules(app_with_workouts, mock_garmin_client):
+    mock_garmin_client.get_scheduled_workout_by_id.return_value = SCHEDULED_ENTRY
+    mock_garmin_client.client.post.return_value = _scheduled_response(999)
+    order = []
+    mock_garmin_client.client.post.side_effect = lambda *a, **k: (order.append("post"), _scheduled_response(999))[1]
+    mock_garmin_client.unschedule_workout.side_effect = lambda *a: order.append("delete")
+
+    result = await app_with_workouts.call_tool(
+        "replace_scheduled_workout",
+        {"scheduled_workout_id": 1677275789, "replacement_workout_id": 555},
+    )
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "success"
+    assert data["scheduled_date"] == "2024-01-15"  # defaults to the replaced entry's date
+    assert data["replaced_workout_id"] == 123456
+    assert str(data["new_scheduled_workout_id"]) == "999"
+    assert order == ["post", "delete"]
+    args, kwargs = mock_garmin_client.client.post.call_args
+    assert args == ("connectapi", "workout-service/schedule/555")
+    assert kwargs["json"] == {"date": "2024-01-15"}
+    mock_garmin_client.unschedule_workout.assert_called_once_with(1677275789)
+
+
+@pytest.mark.asyncio
+async def test_replace_scheduled_workout_keeps_original_when_schedule_fails(app_with_workouts, mock_garmin_client):
+    mock_garmin_client.get_scheduled_workout_by_id.return_value = SCHEDULED_ENTRY
+    mock_garmin_client.client.post.return_value = Mock(status_code=500)
+
+    result = await app_with_workouts.call_tool(
+        "replace_scheduled_workout",
+        {"scheduled_workout_id": 1677275789, "replacement_workout_id": 555, "calendar_date": "2024-01-20"},
+    )
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "failed"
+    assert "left in place" in data["message"]
+    mock_garmin_client.unschedule_workout.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_replace_scheduled_workout_reports_partial_when_unschedule_fails(app_with_workouts, mock_garmin_client):
+    mock_garmin_client.get_scheduled_workout_by_id.return_value = SCHEDULED_ENTRY
+    mock_garmin_client.client.post.return_value = _scheduled_response(999)
+    mock_garmin_client.unschedule_workout.side_effect = Exception("boom")
+
+    result = await app_with_workouts.call_tool(
+        "replace_scheduled_workout",
+        {"scheduled_workout_id": 1677275789, "replacement_workout_id": 555},
+    )
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "partial"
+    assert "Both are on the calendar" in data["message"]
+
+
+@pytest.mark.asyncio
+async def test_replace_scheduled_workout_missing_entry(app_with_workouts, mock_garmin_client):
+    mock_garmin_client.get_scheduled_workout_by_id.return_value = None
+    result = await app_with_workouts.call_tool(
+        "replace_scheduled_workout",
+        {"scheduled_workout_id": 1, "replacement_workout_id": 555},
+    )
+    assert json.loads(result[0][0].text)["status"] == "failed"
+    mock_garmin_client.client.post.assert_not_called()
+
+
+def _workouts_by_sport(mapping):
+    return lambda wid: {"workoutId": wid, "sportType": {"sportTypeKey": mapping[wid]}}
+
+
+@pytest.mark.asyncio
+async def test_schedule_brick_workouts_bike_then_run(app_with_workouts, mock_garmin_client):
+    mock_garmin_client.get_workout_by_id.side_effect = _workouts_by_sport({11: "cycling", 22: "running"})
+    mock_garmin_client.client.post.side_effect = [_scheduled_response(101), _scheduled_response(202)]
+
+    result = await app_with_workouts.call_tool(
+        "schedule_brick_workouts",
+        {"calendar_date": "2024-02-03", "bike_workout_id": 11, "run_workout_id": 22},
+    )
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "success"
+    assert str(data["bike_scheduled_workout_id"]) == "101"
+    assert str(data["run_scheduled_workout_id"]) == "202"
+    urls = [c.args[1] for c in mock_garmin_client.client.post.call_args_list]
+    assert urls == ["workout-service/schedule/11", "workout-service/schedule/22"]
+
+
+@pytest.mark.asyncio
+async def test_schedule_brick_workouts_rejects_swapped_sports(app_with_workouts, mock_garmin_client):
+    mock_garmin_client.get_workout_by_id.side_effect = _workouts_by_sport({11: "running", 22: "cycling"})
+    result = await app_with_workouts.call_tool(
+        "schedule_brick_workouts",
+        {"calendar_date": "2024-02-03", "bike_workout_id": 11, "run_workout_id": 22},
+    )
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "failed"
+    assert "expected cycling" in data["message"]
+    mock_garmin_client.client.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_schedule_brick_workouts_rolls_back_bike_when_run_fails(app_with_workouts, mock_garmin_client):
+    mock_garmin_client.get_workout_by_id.side_effect = _workouts_by_sport({11: "cycling", 22: "running"})
+    mock_garmin_client.client.post.side_effect = [_scheduled_response(101), Mock(status_code=500)]
+
+    result = await app_with_workouts.call_tool(
+        "schedule_brick_workouts",
+        {"calendar_date": "2024-02-03", "bike_workout_id": 11, "run_workout_id": 22},
+    )
+    data = json.loads(result[0][0].text)
+    assert data["status"] == "failed"
+    assert "Bike entry removed again" in data["message"]
+    mock_garmin_client.unschedule_workout.assert_called_once_with(101)
+
+
+@pytest.mark.asyncio
+async def test_schedule_brick_workouts_invalid_date(app_with_workouts, mock_garmin_client):
+    result = await app_with_workouts.call_tool(
+        "schedule_brick_workouts",
+        {"calendar_date": "03/02/2024", "bike_workout_id": 11, "run_workout_id": 22},
+    )
+    assert json.loads(result[0][0].text)["status"] == "failed"
+    mock_garmin_client.client.post.assert_not_called()

@@ -3220,4 +3220,83 @@ def register_tools(app):
         except Exception as e:
             return f"Error setting FIT download directory: {str(e)}"
 
+    @app.tool()
+    async def analyze_activity_intervals(
+        activity_id: Union[int, str],
+        sport: str = "running",
+        min_work_seconds: int = 15,
+        min_recovery_seconds: int = 10,
+    ) -> str:
+        """Find the work and recovery intervals in a session from its FIT samples.
+
+        Downloads the original FIT file and splits the second-by-second record
+        stream into work / recovery / pause segments, without relying on laps
+        (so it works when you didn't press lap). Uses power for cycling when the
+        file has it, otherwise speed.
+
+        Returns:
+        - detected_segments: each segment's start, duration, distance, pace
+          (running) or speed (cycling), HR, cadence and power when present
+        - transitions: seconds to settle at the new intensity after each change
+        - coach_summary: rep count, average work/recovery durations, rep
+          consistency (coefficient of variation), first-vs-last rep change,
+          HR drift across reps
+        - quality_flags: smart recording, pauses, GPS lag on very short reps
+
+        Args:
+            activity_id: Garmin activity ID
+            sport: "running" (default) or "cycling"
+            min_work_seconds: Shorter work bursts are merged into their neighbours (default 15)
+            min_recovery_seconds: Shorter recoveries are merged into their neighbours (default 10)
+        """
+        if not FITPARSE_AVAILABLE:
+            return "fitparse library is not installed. Install it with: pip install fitparse"
+        sport = (sport or "running").strip().lower()
+        if sport not in ("running", "cycling"):
+            return json.dumps({"status": "error", "message": 'sport must be "running" or "cycling"'})
+        if min_work_seconds < 1 or min_recovery_seconds < 1:
+            return json.dumps({"status": "error",
+                               "message": "min_work_seconds and min_recovery_seconds must be >= 1"})
+        try:
+            from garminconnect import Garmin
+            from garmin_mcp.interval_analysis import analyze_intervals
+
+            activity_id = int(activity_id)
+            raw = garmin_client.download_activity(
+                activity_id, dl_fmt=Garmin.ActivityDownloadFormat.ORIGINAL
+            )
+            if not raw:
+                return f"No FIT data returned for activity {activity_id}"
+            samples = _interval_samples(bytes(raw))
+            result = analyze_intervals(samples, sport, min_work_seconds, min_recovery_seconds)
+            return json.dumps({"activity_id": activity_id, **result}, indent=2)
+        except Exception as e:
+            return f"Error analysing intervals for activity {activity_id}: {str(e)}"
+
     return app
+
+
+def _interval_samples(raw: bytes) -> List[Dict[str, Any]]:
+    """Record messages as {t, speed, distance, heart_rate, power, cadence} dicts."""
+    fitfile = fitparse.FitFile(io.BytesIO(_extract_fit_bytes(raw)))
+    samples: List[Dict[str, Any]] = []
+    start = None
+    for message in fitfile.get_messages("record"):
+        values = {f.name: f.value for f in message.fields}
+        ts = values.get("timestamp")
+        if not isinstance(ts, datetime.datetime):
+            continue
+        if start is None:
+            start = ts
+        speed = values.get("enhanced_speed")
+        if speed is None:
+            speed = values.get("speed")
+        samples.append({
+            "t": (ts - start).total_seconds(),
+            "speed": speed,
+            "distance": values.get("distance"),
+            "heart_rate": values.get("heart_rate"),
+            "power": values.get("power"),
+            "cadence": values.get("cadence"),
+        })
+    return samples
